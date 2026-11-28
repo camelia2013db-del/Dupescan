@@ -1,0 +1,296 @@
+Fichier 1 :package.jsonjson
+{
+  "name": "dupescan",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "@google/genai": "^0.1.1"
+  }
+}
+Fichier 2: server.js
+javascript
+import express from 'express';
+import { GoogleGenAI } from '@google/genai';
+
+const app = express();
+app.use(express.json({ limit: '10mb' }));
+app.use(express.static('public'));
+
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+const SERPAPI_KEY = process.env.SERPAPI_KEY;
+
+async function getRealFrenchPrice(productName) {
+  const url = `https://serpapi.com{encodeURIComponent(
+    productName
+  )}&gl=fr&hl=fr&api_key=${SERPAPI_KEY}`;
+
+  const res = await fetch(url);
+  const data = await res.json();
+  const items = data.shopping_results || [];
+  const validOffer = items.find((item) => item.extracted_price && item.extracted_price < 25);
+
+  if (validOffer) {
+    return {
+      realPrice: validOffer.extracted_price,
+      merchant: validOffer.source || 'Marchand FR',
+      offerUrl: validOffer.product_link || validOffer.link,
+    };
+  }
+  return null;
+}
+
+app.post('/api/find-dupes', async (req, res) => {
+  try {
+    const { barcode, textQuery, imageBase64 } = req.body;
+    let productInfo = '';
+
+    if (barcode) {
+      const obfRes = await fetch(`https://openbeautyfacts.org{barcode}.json`);
+      const obfData = await obfRes.json();
+      if (obfData.status === 1) {
+        const p = obfData.product;
+        productInfo = `Produit Open Beauty Facts : ${p.product_name} (${p.brands}). Ingrédients INCI : ${p.ingredients_text || 'Non renseignés'}`;
+      }
+    }
+
+    const prompt = `
+      Tu es un expert cosmétique français. Analyse ce produit : ${productInfo || textQuery || "Voir l'image jointe"}.
+      Identifie le produit original, son prix moyen en France, et propose exactement 4 alternatives ("dupes") vendues en France à moins de 25€ avec leur % de similitude INCI et les actifs communs.
+      Réponds STRICTEMENT au format JSON suivant sans markdown :
+      {
+        "original": { "name": "Nom", "brand": "Marque", "price": 85, "keyActives": ["Actif 1", "Actif 2"] },
+        "candidates": [
+          { "name": "Nom complet du dupe", "brand": "Marque", "similarity": 92, "sharedActives": ["Actif 1", "Actif 2"] }
+        ]
+      }
+    `;
+
+    const contents = imageBase64
+      ? [prompt, { inlineData: { data: imageBase64, mimeType: 'image/jpeg' } }]
+      : [prompt];
+
+    const aiResponse = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents: contents,
+    });
+
+    const parsed = JSON.parse(aiResponse.text.replace(/```json|```/g, '').trim());
+
+    const verifiedDupes = [];
+    for (const candidate of parsed.candidates) {
+      if (verifiedDupes.length >= 3) break;
+      const realOffer = await getRealFrenchPrice(`${candidate.brand} ${candidate.name}`);
+      if (realOffer) {
+        verifiedDupes.push({ ...candidate, ...realOffer });
+      }
+    }
+
+    res.json({ original: parsed.original, dupes: verifiedDupes });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log('Serveur DupeScan actif'));
+Fichier 3:Public/index.htmlhtml
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DupeScan — La beauté au juste prix</title>
+  <script src="https://tailwindcss.com"></script>
+  <script src="https://unpkg.com"></script>
+</head>
+<body class="bg-[#FAF7F5] text-[#1A1A1A] font-sans pb-24 min-h-screen flex flex-col">
+
+  <!-- En-tête -->
+  <header class="p-5 text-center border-b border-[#F4D9DC] bg-white/70 backdrop-blur sticky top-0 z-10">
+    <h1 class="text-2xl font-bold tracking-tight">✨ DupeScan</h1>
+    <p class="text-xs text-neutral-500">Trouvez vos dupes cosmétiques en France (&lt; 25 €)</p>
+  </header>
+
+  <main class="max-w-md mx-auto w-full p-5 flex-1">
+    <!-- Zone Caméra Live (cachée par défaut) -->
+    <div id="scanner-box" class="hidden mb-6 bg-white p-4 rounded-3xl border border-[#F4D9DC] shadow-sm">
+      <div id="reader" class="rounded-2xl overflow-hidden"></div>
+      <button onclick="stopScanner()" class="mt-3 w-full py-2.5 bg-neutral-200 rounded-xl text-xs font-semibold">
+        Fermer la caméra
+      </button>
+    </div>
+
+    <!-- Écran d'accueil -->
+    <div id="home-screen" class="space-y-6 mt-2">
+      <div class="bg-[#F4D9DC]/40 border-2 border-dashed border-[#D88C9A] rounded-3xl p-7 text-center space-y-4">
+        <button onclick="startScanner()" class="w-24 h-24 mx-auto bg-[#1A1A1A] text-[#FAF7F5] rounded-full flex items-center justify-center shadow-lg text-3xl hover:scale-105 transition">
+          📷
+        </button>
+        <div>
+          <h2 class="text-lg font-bold">Scanner un produit</h2>
+          <p class="text-xs text-neutral-600 mt-1">Visez le code-barres en direct ou importez une photo de l'étiquette</p>
+        </div>
+        <label class="inline-block cursor-pointer bg-white px-4 py-2 rounded-full text-xs font-semibold border border-[#F4D9DC] shadow-sm">
+          📁 Importer / Prendre une photo
+          <input type="file" accept="image/*" capture="environment" class="hidden" onchange="handlePhoto(event)" />
+        </label>
+      </div>
+
+      <!-- Recherche manuelle -->
+      <div class="space-y-2">
+        <label class="text-xs font-bold uppercase tracking-wider text-neutral-500">Recherche manuelle</label>
+        <form onsubmit="handleTextSearch(event)" class="relative flex items-center">
+          <input id="search-input" type="text" placeholder="Ex: Sérum Estée Lauder Advanced Night Repair"
+            class="w-full bg-white border border-[#F4D9DC] rounded-2xl py-4 pl-4 pr-14 text-sm shadow-sm focus:outline-none focus:border-[#1A1A1A]" />
+          <button type="submit" class="absolute right-2 bg-[#F4D9DC] px-3.5 py-2.5 rounded-xl font-bold text-sm">
+            🔍
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- Chargement -->
+    <div id="loading-screen" class="hidden py-20 text-center space-y-3">
+      <div class="w-10 h-10 border-4 border-[#F4D9DC] border-t-[#1A1A1A] rounded-full animate-spin mx-auto"></div>
+      <p class="font-semibold text-sm">Analyse des ingrédients INCI & prix en France...</p>
+    </div>
+
+    <!-- Résultats -->
+    <div id="result-screen" class="hidden space-y-5"></div>
+  </main>
+
+  <!-- Compteur global -->
+  <footer class="fixed bottom-0 inset-x-0 bg-[#1A1A1A] text-[#FAF7F5] py-3.5 px-6">
+    <div class="max-w-md mx-auto flex justify-between items-center">
+      <span class="text-xs text-neutral-300">🐷 Économies potentielles réalisées</span>
+      <span id="total-savings" class="text-lg font-bold text-[#F4D9DC]">0.00 €</span>
+    </div>
+  </footer>
+
+  <script>
+    let html5QrCode;
+    let totalSavings = parseFloat(localStorage.getItem('dupescan_savings') || '0');
+    document.getElementById('total-savings').innerText = totalSavings.toFixed(2) + ' €';
+
+    function startScanner() {
+      document.getElementById('scanner-box').classList.remove('hidden');
+      html5QrCode = new Html5Qrcode("reader");
+      html5QrCode.start(
+        { facingMode: "environment" },
+        { fps: 10, qrbox: { width: 250, height: 150 } },
+        (decodedText) => {
+          stopScanner();
+          analyze({ barcode: decodedText });
+        }
+      ).catch(err => alert("Caméra indisponible : " + err));
+    }
+
+    function stopScanner() {
+      if (html5QrCode) html5QrCode.stop().catch(() => {});
+      document.getElementById('scanner-box').classList.add('hidden');
+    }
+
+    function handlePhoto(e) {
+      const file = e.target.files;
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onloadend = () => analyze({ imageBase64: reader.result.split(',') });
+      reader.readAsDataURL(file);
+    }
+
+    function handleTextSearch(e) {
+      e.preventDefault();
+      const val = document.getElementById('search-input').value.trim();
+      if (!val) return;
+      /^\d{8,14}$/.test(val) ? analyze({ barcode: val }) : analyze({ textQuery: val });
+    }
+
+    async function analyze(payload) {
+      document.getElementById('home-screen').classList.add('hidden');
+      document.getElementById('result-screen').classList.add('hidden');
+      document.getElementById('loading-screen').classList.remove('hidden');
+
+      try {
+        const res = await fetch('/api/find-dupes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.error) throw new Error(data.error);
+        renderResults(data);
+      } catch (err) {
+        alert("Erreur : " + err.message);
+        resetHome();
+      }
+    }
+
+    function renderResults(data) {
+      document.getElementById('loading-screen').classList.add('hidden');
+      const container = document.getElementById('result-screen');
+      container.classList.remove('hidden');
+
+      if (data.dupes && data.dupes.length > 0 && data.original.price) {
+        const bestSaving = Math.max(...data.dupes.map(d => data.original.price - d.realPrice));
+        if (bestSaving > 0) {
+          totalSavings += bestSaving;
+          localStorage.setItem('dupescan_savings', totalSavings.toFixed(2));
+          document.getElementById('total-savings').innerText = totalSavings.toFixed(2) + ' €';
+        }
+      }
+
+      container.innerHTML = `
+        <button onclick="resetHome()" class="text-xs font-semibold text-neutral-600">← Nouveau scan</button>
+        <div class="bg-white p-5 rounded-3xl border border-[#F4D9DC] shadow-sm">
+          <span class="text-[10px] uppercase bg-[#FAF7F5] px-2.5 py-1 rounded-full font-bold text-neutral-500">Produit Original</span>
+          <div class="flex justify-between items-start mt-2">
+            <div>
+              <h2 class="font-bold text-lg">${data.original.name}</h2>
+              <p class="text-xs text-neutral-500">${data.original.brand}</p>
+            </div>
+            <span class="text-lg font-extrabold">${data.original.price} €</span>
+          </div>
+          <p class="text-[11px] text-neutral-500 mt-3 pt-2 border-t"><strong>Actifs :</strong> ${data.original.keyActives.join(', ')}</p>
+        </div>
+        <h3 class="text-xs font-bold uppercase tracking-wider text-neutral-500">Top 3 Alternatives en France (&lt; 25 €)</h3>
+        ${data.dupes.map(d => {
+          const eco = (data.original.price - d.realPrice).toFixed(2);
+          return `
+            <div class="bg-white p-5 rounded-3xl border border-[#F4D9DC] shadow-sm space-y-3">
+              <div class="flex justify-between items-center">
+                <span class="bg-[#F4D9DC] text-xs font-bold px-3 py-1 rounded-full">${d.similarity}% similitude</span>
+                ${eco > 0 ? `<span class="text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full">Économie : ${eco} €</span>` : ''}
+              </div>
+              <div>
+                <h4 class="font-bold text-base">${d.name}</h4>
+                <p class="text-xs text-neutral-500">${d.brand}</p>
+              </div>
+              <div class="bg-[#FAF7F5] p-3 rounded-xl text-xs">
+                <strong>Actifs communs :</strong> ${d.sharedActives.join(', ')}
+              </div>
+              <div class="flex justify-between items-center pt-1">
+                <div>
+                  <span class="text-xl font-extrabold">${d.realPrice} €</span>
+                  <span class="block text-xs text-neutral-500">chez <strong>${d.merchant}</strong></span>
+                </div>
+                <a href="${d.offerUrl}" target="_blank" class="bg-[#1A1A1A] text-[#FAF7F5] text-xs font-semibold px-4 py-3 rounded-xl">
+                  Voir l'offre ↗
+                </a>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      `;
+    }
+
+    function resetHome() {
+      document.getElementById('loading-screen').classList.add('hidden');
+      document.getElementById('result-screen').classList.add('hidden');
+      document.getElementById('home-screen').classList.remove('hidden');
+    }
+  </script>
+</body>
+</html>
