@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DupeScan</title>
+<style>
+body{font-family:-apple-system,sans-serif;background:#FAF7F5;color:#1A1A1A;margin:0;padding:16px 16px 80px}
+header{text-align:center;padding:12px;border-bottom:1px solid #F4D9DC;margin-bottom:18px}
+.box{background:#F4D9DC66;border:2px dashed #D88C9A;border-radius:24px;padding:24px;text-align:center;margin-bottom:20px}
+.cam{position:relative;width:84px;height:84px;margin:0 auto 12px;background:#1A1A1A;color:#FAF7F5;border-radius:50%;font-size:32px;display:flex;align-items:center;justify-content:center}
+.cam input,.gal input{position:absolute;inset:0;opacity:0;width:100%;height:100%}
+.gal{position:relative;display:inline-block;background:#FFF;border:1px solid #F4D9DC;padding:9px 16px;border-radius:20px;font-size:13px;font-weight:600;margin-top:10px}
+.row{display:flex;gap:8px}
+input[type=text]{flex:1;padding:14px;border-radius:14px;border:1.5px solid #F4D9DC;font-size:14px}
+button{background:#F4D9DC;border:none;border-radius:14px;padding:0 18px;font-size:18px}
+.card{background:#FFF;border:1px solid #F4D9DC;border-radius:20px;padding:16px;margin-top:12px}
+.tag{background:#F4D9DC;padding:4px 10px;border-radius:12px;font-size:12px;font-weight:700}
+.eco{background:#E6F6EC;color:#166534;padding:4px 10px;border-radius:12px;font-size:12px;font-weight:700;float:right}
+.btn{display:inline-block;background:#1A1A1A;color:#FAF7F5;text-decoration:none;padding:10px 14px;border-radius:12px;font-size:13px;font-weight:600}
+footer{position:fixed;bottom:0;left:0;right:0;background:#1A1A1A;color:#FAF7F5;padding:14px 20px;display:flex;justify-content:space-between;font-weight:700}
+</style>
+</head>
+<body>
+<header><h2 style="margin:0">✨ DupeScan</h2><small>Alternatives beauté en France (&lt; 25 €)</small></header>
+<div id="home">
+  <div class="box">
+    <div class="cam">📷<input type="file" accept="image/*" capture="environment" onchange="goPhoto(this)"></div>
+    <b>Scanner un produit</b><br><small>Photo du flacon, code-barres ou ingrédients</small><br>
+    <div class="gal">📁 Galerie photo<input type="file" accept="image/*" onchange="goPhoto(this)"></div>
+  </div>
+  <div class="row">
+    <input id="q" type="text" placeholder="Ex: Estée Lauder Advanced Night Repair">
+    <button onclick="goText()">🔍</button>
+  </div>
+</div>
+<div id="load" style="display:none;text-align:center;padding:40px 0"><b>⏳ Analyse des ingrédients & prix en cours...</b></div>
+<div id="res" style="display:none"></div>
+<footer><span>🐷 Économies réalisées</span><span id="sav" style="color:#F4D9DC">0.00 €</span></footer>
+<script>
+var sav = parseFloat(localStorage.getItem('ds_sav') || '0');
+document.getElementById('sav').innerText = sav.toFixed(2) + ' €';
+function goPhoto(el) {
+  if (!el.files || !el.files.length) return;
+  document.getElementById('home').style.display = 'none';
+  document.getElementById('load').style.display = 'block';
+  var r = new FileReader();
+  r.onload = function(e) {
+    var img = new Image();
+    img.onload = function() {
+      var c = document.createElement('canvas'), m = 800, w = img.width, h = img.height;
+      if (w > m || h > m) { if (w > h) { h = Math.round(h * m / w); w = m; } else { w = Math.round(w * m / h); h = m; } }
+      c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h);
+      var d = c.toDataURL('image/jpeg', 0.75);
+      run({ imageBase64: d.substring(d.indexOf(',') + 1) });
+    };
+    img.src = e.target.result;
+  };
+  r.readAsDataURL(el.files.item(0));
+}
+function goText() {
+  var v = document.getElementById('q').value.trim();
+  if (!v) { alert('Écrivez le nom d’un produit'); return; }
+  run(v.length >= 8 && v.length <= 14 && !isNaN(Number(v)) ? { barcode: v } : { textQuery: v });
+}
+function run(body) {
+  document.getElementById('home').style.display = 'none';
+  document.getElementById('res').style.display = 'none';
+  document.getElementById('load').style.display = 'block';
+  fetch('/api/find-dupes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  .then(function(r) { return r.json(); })
+  .then(function(data) {
+    document.getElementById('load').style.display = 'none';
+    if (data.error) { alert('Erreur : ' + data.error); back(); return; }
+    var o = data.original || {}, list = data.dupes || [], best = 0, html = '<button onclick="back()" style="padding:8px 12px;font-size:13px">← Retour</button>';
+    html += '<div class="card"><small>PRODUIT ORIGINAL</small><h3>' + o.name + ' (' + o.price + ' €)</h3><small>' + (o.keyActives || []).join(', ') + '</small></div>';
+    for (var i = 0; i < list.length; i++) {
+      var d = list.slice(i, i + 1).shift(), eco = (o.price - d.realPrice).toFixed(2);
+      if (o.price - d.realPrice > best) best = o.price - d.realPrice;
+      html += '<div class="card"><span class="tag">' + d.similarity + '% similitude</span>' + (eco > 0 ? '<span class="eco">-' + eco + ' €</span>' : '') +
+        '<h4>' + d.name + ' - ' + d.brand + '</h4><p style="font-size:12px">' + (d.sharedActives || []).join(', ') + '</p>' +
+        '<div style="display:flex;justify-content:space-between;align-items:center"><b>' + d.realPrice + ' € (' + d.merchant + ')</b><a class="btn" href="' + d.offerUrl + '" target="_blank">Voir offre</a></div></div>';
+    }
+    if (best > 0) { sav += best; localStorage.setItem('ds_sav', sav.toFixed(2)); document.getElementById('sav').innerText = sav.toFixed(2) + ' €'; }
+    var resDiv = document.getElementById('res'); resDiv.innerHTML = html; resDiv.style.display = 'block';
+  })
+  .catch(function(e) { alert('Erreur : ' + e.message); back(); });
+}
+function back() { document.getElementById('load').style.display = 'none'; document.getElementById('res').style.display = 'none'; document.getElementById('home').style.display = 'block'; }
+</script>
+</body>
+</html>
